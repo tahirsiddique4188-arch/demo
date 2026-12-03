@@ -1,0 +1,3 @@
+-keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*
+-dontwarn androidx.compose.**
+-dontwarn kotlinx.coroutines.**
