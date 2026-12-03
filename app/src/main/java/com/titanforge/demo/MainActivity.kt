@@ -67,12 +67,12 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
         renderer = RacingGlRenderer(
-            onHudUpdate = { updated ->
+            onHudUpdate = { updated: RaceHudState ->
                 runOnUiThread {
                     hudState = updated
                 }
             },
-            onCrash = { finalScore, _, _, _ ->
+            onCrash = { finalScore: Int, _: Int, _: Int, _: Int ->
                 runOnUiThread {
                     prefs.bestScore = finalScore
                     hudState = hudState.copy(
@@ -110,7 +110,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 ) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
+                        factory = { ctx: Context ->
                             GLSurfaceView(ctx).apply {
                                 setEGLContextClientVersion(2)
                                 setRenderer(renderer)
@@ -127,17 +127,17 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                         steeringMode = steeringMode,
                         soundEnabled = soundEnabled,
                         totalRaces = totalRaces,
-                        onSelectCar = { car ->
+                        onSelectCar = { car: CarSpec ->
                             selectedCar = car
                             prefs.selectedCar = car
                             renderer.updateConfig(selectedCar, selectedTrack, prefs.bestScore)
                         },
-                        onSelectTrack = { track ->
+                        onSelectTrack = { track: TrackTheme ->
                             selectedTrack = track
                             prefs.selectedTrack = track
                             renderer.updateConfig(selectedCar, selectedTrack, prefs.bestScore)
                         },
-                        onSelectSteering = { mode ->
+                        onSelectSteering = { mode: SteeringMode ->
                             steeringMode = mode
                             prefs.steeringMode = mode
                             syncSensorRegistration()
@@ -184,15 +184,15 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                             pushSteeringState()
                             renderer.setPhase(GamePhase.GARAGE, prefs.bestScore)
                         },
-                        onLeftPressChange = { pressed ->
+                        onLeftPressChange = { pressed: Boolean ->
                             leftPressed = pressed
                             pushSteeringState()
                         },
-                        onRightPressChange = { pressed ->
+                        onRightPressChange = { pressed: Boolean ->
                             rightPressed = pressed
                             pushSteeringState()
                         },
-                        onBoostPressChange = { pressed ->
+                        onBoostPressChange = { pressed: Boolean ->
                             boostPressed = pressed
                             pushSteeringState()
                         }
@@ -248,11 +248,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onPause() {
         super.onPause()
-        sensorManager?.unregisterListener(this)
         glSurfaceView?.onPause()
-        if (hudState.phase == GamePhase.RACING || hudState.phase == GamePhase.COUNTDOWN) {
-            renderer.setPhase(GamePhase.PAUSED, prefs.bestScore)
-        }
+        sensorManager?.unregisterListener(this)
     }
 
     override fun onDestroy() {
