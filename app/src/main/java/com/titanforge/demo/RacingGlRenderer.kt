@@ -9,6 +9,8 @@ import java.nio.FloatBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.random.Random
 
 class RacingGlRenderer(
@@ -209,8 +211,9 @@ class RacingGlRenderer(
             GLES20.glAttachShader(prog, fragmentShader)
             GLES20.glLinkProgram(prog)
         }
-        positionHandle = GLES20.glGetAttribLocation(programId, "vPosition")
-        mvpHandle = GLES20.glGetUniformLocation(programId, "uMVPMatrix")
+
+        positionHandle = GLES20.glGetAttribLocation(programId, "aPosition")
+        mvpHandle = GLES20.glGetUniformLocation(programId, "uMvpMatrix")
         colorHandle = GLES20.glGetUniformLocation(programId, "uColor")
     }
 
@@ -223,238 +226,366 @@ class RacingGlRenderer(
 
     override fun onDrawFrame(gl: GL10?) {
         val now = System.nanoTime()
-        val dt = if (lastFrameNanos == 0L) 0.016f else ((now - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+        val dt = if (lastFrameNanos == 0L) {
+            0.016f
+        } else {
+            ((now - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+        }
         lastFrameNanos = now
 
-        var crashedScore: Int? = null
-        var crashedDist = 0
-        var crashedNearMiss = 0
-        var crashedPickups = 0
-        var pickedUpNitro = false
+        val currentTheme = trackTheme
+        val currentCar = carSpec
 
         synchronized(lock) {
-            val sky = trackTheme.skyColor
-            GLES20.glClearColor(sky[0], sky[1], sky[2], sky[3])
-            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
-
-            if (phase == GamePhase.COUNTDOWN) {
-                countdownTimer -= dt
-                val nextInt = kotlin.math.ceil(countdownTimer.toDouble()).toInt().coerceIn(1, 3)
-                if (nextInt != lastCountdownInt) {
-                    lastCountdownInt = nextInt
-                    emitHudNow()
-                }
-                if (countdownTimer <= 0f) {
-                    phase = GamePhase.RACING
-                    emitHudNow()
-                }
-            } else if (phase == GamePhase.RACING) {
-                val wantsBoost = boostPressed && nitro > 0.02f
-                isBoosting = wantsBoost
-                if (wantsBoost) {
-                    nitro = (nitro - dt * 0.34f).coerceAtLeast(0f)
-                    speedUnitsPerSec = carSpec.baseSpeed * (1.35f * carSpec.nitroPower)
-                } else {
-                    nitro = (nitro + dt * 0.05f).coerceAtMost(1f)
-                    speedUnitsPerSec = carSpec.baseSpeed
+            when (phase) {
+                GamePhase.GARAGE -> {
+                    roadScroll = (roadScroll + currentCar.baseSpeed * 0.45f * dt) % 8f
+                    playerX = sin(now * 0.0000000012).toFloat() * 0.8f
+                    playerRoll = 0f
+                    playerYaw = sin(now * 0.0000000018).toFloat() * 6f
                 }
 
-                val steerDir = when {
-                    steerLeftPressed && !steerRightPressed -> -1f
-                    steerRightPressed && !steerLeftPressed -> 1f
-                    abs(tiltInput) > 0.06f -> tiltInput
-                    else -> 0f
-                }
-
-                val lateralSpeed = 9.5f * carSpec.handling
-                playerX = (playerX + steerDir * lateralSpeed * dt).coerceIn(-3.6f, 3.6f)
-                playerRoll = -steerDir * 14f
-                playerYaw = -steerDir * 7f
-
-                val deltaDist = speedUnitsPerSec * dt
-                distanceMeters += deltaDist
-                roadScroll = (roadScroll + deltaDist) % 12f
-
-                for (orb in nitroOrbs) {
-                    if (!orb.active) {
-                        orb.z += deltaDist
-                        if (orb.z > 8f) {
-                            orb.lane = rng.nextInt(3)
-                            orb.x = laneCenters[orb.lane]
-                            orb.z = -75f - rng.nextFloat() * 35f
-                            orb.active = true
-                        }
-                        continue
+                GamePhase.COUNTDOWN -> {
+                    countdownTimer -= dt
+                    val nextInt = kotlin.math.ceil(countdownTimer).toInt().coerceIn(1, 3)
+                    if (nextInt != lastCountdownInt) {
+                        lastCountdownInt = nextInt
+                        emitHudNow()
                     }
-                    orb.z += deltaDist
-                    if (abs(orb.z) < 1.8f && abs(orb.x - playerX) < 1.35f) {
-                        orb.active = false
-                        nitro = (nitro + 0.32f).coerceAtMost(1f)
-                        nitroPickups += 1
-                        score += 150
-                        pickedUpNitro = true
-                    } else if (orb.z > 8f) {
-                        orb.lane = rng.nextInt(3)
-                        orb.x = laneCenters[orb.lane]
-                        orb.z = -75f - rng.nextFloat() * 35f
-                        orb.active = true
+                    if (countdownTimer <= 0f) {
+                        phase = GamePhase.RACING
+                        emitHudNow()
                     }
                 }
 
-                for (car in trafficCars) {
-                    val relSpeed = (speedUnitsPerSec - car.speed) * dt
-                    car.z += relSpeed
-                    if (abs(car.z) < 2.2f && abs(car.x - playerX) < 1.25f) {
-                        phase = GamePhase.GAME_OVER
-                        isBoosting = false
-                        crashedScore = score + distanceMeters.toInt()
-                        crashedDist = distanceMeters.toInt()
-                        crashedNearMiss = nearMissCount
-                        crashedPickups = nitroPickups
-                        break
-                    }
-                    if (!car.passed && car.z > 1.5f) {
-                        car.passed = true
-                        if (abs(car.x - playerX) in 1.25f..2.2f) {
-                            nearMissCount += 1
-                            score += 100
-                        }
-                    }
-                    if (car.z > 12f) {
-                        car.lane = rng.nextInt(3)
-                        car.x = laneCenters[car.lane]
-                        car.z = -95f - rng.nextFloat() * 35f
-                        car.speed = 16f + rng.nextFloat() * 10f
-                        car.color = rivalPalette[rng.nextInt(rivalPalette.size)]
-                        car.passed = false
-                    }
+                GamePhase.RACING -> {
+                    updateRaceSimulation(dt, currentCar)
                 }
 
-                hudEmitAccum += dt
-                if (hudEmitAccum >= 0.08f) {
-                    hudEmitAccum = 0f
-                    emitHudNow()
+                GamePhase.PAUSED, GamePhase.GAME_OVER -> {
+                    // Hold current frame
                 }
-            } else if (phase == GamePhase.GARAGE) {
-                roadScroll = (roadScroll + carSpec.baseSpeed * 0.45f * dt) % 12f
-                playerX = 0f
-                playerRoll = 0f
-                playerYaw = 0f
             }
-
-            renderScene()
         }
 
-        if (pickedUpNitro) {
-            onPickupNitro()
-        }
-        crashedScore?.let { finalScore ->
-            onCrash(finalScore, crashedDist, crashedNearMiss, crashedPickups)
-        }
-    }
+        val sky = currentTheme.skyColor
+        GLES20.glClearColor(sky[0], sky[1], sky[2], sky[3])
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
 
-    private fun renderScene() {
         GLES20.glUseProgram(programId)
+
+        val camX = if (phase == GamePhase.GARAGE) playerX * 0.5f else playerX * 0.65f
+        val camY = if (phase == GamePhase.GARAGE) 3.4f else 4.2f
+        val camZ = if (phase == GamePhase.GARAGE) 7.5f else 8.5f
         Matrix.setLookAtM(
             viewMatrix, 0,
-            playerX * 0.65f, 4.4f, 8.5f,
-            playerX * 0.4f, 1.1f, -18f,
+            camX, camY, camZ,
+            playerX * 0.45f, 1.0f, -14f,
             0f, 1f, 0f
         )
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
-        // Road surface
-        drawBox(0f, -0.1f, -45f, 8.6f, 0.2f, 110f, trackTheme.roadColor)
+        drawRoadAndProps(currentTheme)
+        drawNitroOrbs(now)
+        drawTrafficCars()
+        drawPlayerCar(currentCar)
+    }
 
-        // Curbs & pillars
-        for (i in -8..1) {
-            val z = i * 12f + roadScroll
-            val curbCol = if (abs(i) % 2 == 0) trackTheme.curbColorA else trackTheme.curbColorB
-            drawBox(-4.5f, 0.05f, z, 0.5f, 0.25f, 6f, curbCol)
-            drawBox(4.5f, 0.05f, z, 0.5f, 0.25f, 6f, curbCol)
-            drawBox(-5.6f, 3.2f, z, 0.6f, 6.4f, 0.6f, trackTheme.pillarColor)
-            drawBox(5.6f, 3.2f, z, 0.6f, 6.4f, 0.6f, trackTheme.pillarColor)
+    private fun updateRaceSimulation(dt: Float, car: CarSpec) {
+        val steerAxis = when {
+            steerLeftPressed && !steerRightPressed -> -1f
+            steerRightPressed && !steerLeftPressed -> 1f
+            abs(tiltInput) > 0.08f -> tiltInput
+            else -> 0f
         }
 
-        // Lane stripes
-        for (laneX in floatArrayOf(-1.2f, 1.2f)) {
-            for (i in -8..1) {
-                val z = i * 12f + roadScroll
-                drawQuad(laneX, 0.02f, z, 0.14f, 3.2f, trackTheme.stripeColor)
+        val lateralSpeed = 8.8f * car.handling
+        playerX = (playerX + steerAxis * lateralSpeed * dt).coerceIn(-3.6f, 3.6f)
+        val targetRoll = -steerAxis * 16f
+        val targetYaw = -steerAxis * 10f
+        playerRoll += (targetRoll - playerRoll) * (10f * dt).coerceAtMost(1f)
+        playerYaw += (targetYaw - playerYaw) * (10f * dt).coerceAtMost(1f)
+
+        val wantsBoost = boostPressed && nitro > 0.02f
+        if (wantsBoost) {
+            isBoosting = true
+            nitro = (nitro - 0.34f * dt).coerceAtLeast(0f)
+        } else {
+            isBoosting = false
+            nitro = (nitro + 0.09f * dt).coerceAtMost(1f)
+        }
+
+        val targetSpeed = car.baseSpeed +
+            (distanceMeters * 0.015f).coerceAtMost(18f) +
+            if (isBoosting) 16f * car.nitroPower else 0f
+        speedUnitsPerSec += (targetSpeed - speedUnitsPerSec) * (5.5f * dt).coerceAtMost(1f)
+
+        val travelDelta = speedUnitsPerSec * dt
+        distanceMeters += travelDelta * 0.65f
+        roadScroll = (roadScroll + travelDelta) % 8f
+
+        for (orb in nitroOrbs) {
+            if (!orb.active) {
+                orb.z += travelDelta * 0.7f
+                if (orb.z > 8f) {
+                    respawnOrb(orb)
+                }
+                continue
+            }
+            orb.z += travelDelta
+            if (abs(orb.z) < 2.1f && abs(orb.x - playerX) < 1.35f) {
+                orb.active = false
+                nitro = (nitro + 0.32f).coerceAtMost(1f)
+                nitroPickups += 1
+                score += 120
+                onPickupNitro()
+                emitHudNow()
+            } else if (orb.z > 9f) {
+                respawnOrb(orb)
             }
         }
 
-        // Nitro orbs
+        for (rival in trafficCars) {
+            val relativeDelta = (speedUnitsPerSec - rival.speed) * dt
+            rival.z += relativeDelta
+
+            if (!rival.passed && rival.z > 1.8f) {
+                rival.passed = true
+                val lateralGap = abs(rival.x - playerX)
+                if (lateralGap in 1.35f..2.35f) {
+                    nearMissCount += 1
+                    score += 150
+                } else {
+                    score += 40
+                }
+            }
+
+            if (abs(rival.z) < 2.5f && abs(rival.x - playerX) < 1.25f) {
+                phase = GamePhase.GAME_OVER
+                val finalScore = score + distanceMeters.toInt()
+                bestScore = maxOf(bestScore, finalScore)
+                emitHudNow()
+                onCrash(finalScore, distanceMeters.toInt(), nearMissCount, nitroPickups)
+                return
+            }
+
+            if (rival.z > 12f) {
+                respawnTrafficCar(rival)
+            }
+        }
+
+        hudEmitAccum += dt
+        if (hudEmitAccum >= 0.08f) {
+            hudEmitAccum = 0f
+            emitHudNow()
+        }
+    }
+
+    private fun respawnOrb(orb: NitroOrb) {
+        val lane = rng.nextInt(3)
+        orb.lane = lane
+        orb.x = laneCenters[lane]
+        orb.z = -75f - rng.nextFloat() * 45f
+        orb.active = true
+    }
+
+    private fun respawnTrafficCar(car: TrafficCar) {
+        val lane = rng.nextInt(3)
+        car.lane = lane
+        car.x = laneCenters[lane]
+        car.z = -85f - rng.nextFloat() * 40f
+        car.speed = 15f + rng.nextFloat() * 12f
+        car.color = rivalPalette[rng.nextInt(rivalPalette.size)]
+        car.passed = false
+    }
+
+    private fun drawRoadAndProps(theme: TrackTheme) {
+        // Main asphalt deck
+        drawBox(0f, -0.15f, -45f, 9.6f, 0.3f, 110f, theme.roadColor)
+
+        // Left & right alternating curbs
+        val segmentLen = 8f
+        var z = -96f + roadScroll
+        var index = 0
+        while (z < 16f) {
+            val curbCol = if (index % 2 == 0) theme.curbColorA else theme.curbColorB
+            drawBox(-4.95f, 0.05f, z, 0.45f, 0.25f, segmentLen * 0.92f, curbCol)
+            drawBox(4.95f, 0.05f, z, 0.45f, 0.25f, segmentLen * 0.92f, curbCol)
+
+            // Lane dividers
+            drawBox(-1.2f, 0.01f, z, 0.12f, 0.02f, segmentLen * 0.45f, theme.stripeColor)
+            drawBox(1.2f, 0.01f, z, 0.12f, 0.02f, segmentLen * 0.45f, theme.stripeColor)
+
+            // Side pylons / pillars every 2nd segment
+            if (index % 2 == 0) {
+                drawBox(-6.6f, 2.2f, z, 0.55f, 4.4f, 0.55f, theme.pillarColor)
+                drawBox(6.6f, 2.2f, z, 0.55f, 4.4f, 0.55f, theme.pillarColor)
+            }
+
+            z += segmentLen
+            index += 1
+        }
+    }
+
+    private fun drawNitroOrbs(nowNanos: Long) {
+        val bob = sin(nowNanos * 0.000000005).toFloat() * 0.22f
+        val orbColor = floatArrayOf(0.15f, 0.92f, 1.0f, 1.0f)
         for (orb in nitroOrbs) {
             if (orb.active) {
-                drawBox(orb.x, 0.9f, orb.z, 0.75f, 0.75f, 0.75f, floatArrayOf(0.15f, 0.95f, 1.0f, 1.0f))
+                drawBox(orb.x, 0.95f + bob, orb.z, 0.75f, 0.75f, 0.75f, orbColor)
             }
         }
-
-        // Traffic cars
-        for (car in trafficCars) {
-            drawBox(car.x, 0.65f, car.z, 1.75f, 1.05f, 3.6f, car.color)
-            drawBox(car.x, 1.32f, car.z + 0.2f, 1.35f, 0.55f, 1.7f, floatArrayOf(0.12f, 0.15f, 0.22f, 1.0f))
-        }
-
-        // Player car
-        Matrix.setIdentityM(modelMatrix, 0)
-        Matrix.translateM(modelMatrix, 0, playerX, 0.65f, 0f)
-        Matrix.rotateM(modelMatrix, 0, playerYaw, 0f, 1f, 0f)
-        Matrix.rotateM(modelMatrix, 0, playerRoll, 0f, 0f, 1f)
-        drawWithModelMatrix(1.8f, 1.0f, 3.8f, carSpec.bodyColor)
-
-        Matrix.translateM(modelMatrix, 0, 0f, 0.62f, 0.2f)
-        drawWithModelMatrix(1.32f, 0.5f, 1.7f, carSpec.accentColor)
     }
 
-    private fun drawBox(x: Float, y: Float, z: Float, sx: Float, sy: Float, sz: Float, color: FloatArray) {
+    private fun drawTrafficCars() {
+        for (rival in trafficCars) {
+            drawCarMesh(
+                x = rival.x,
+                z = rival.z,
+                rollDeg = 0f,
+                yawDeg = 0f,
+                bodyColor = rival.color,
+                cabinColor = floatArrayOf(0.10f, 0.13f, 0.18f, 1.0f),
+                boosting = false
+            )
+        }
+    }
+
+    private fun drawPlayerCar(car: CarSpec) {
+        drawCarMesh(
+            x = playerX,
+            z = 0f,
+            rollDeg = playerRoll,
+            yawDeg = playerYaw,
+            bodyColor = car.bodyColor,
+            cabinColor = car.accentColor,
+            boosting = isBoosting
+        )
+    }
+
+    private fun drawCarMesh(
+        x: Float,
+        z: Float,
+        rollDeg: Float,
+        yawDeg: Float,
+        bodyColor: FloatArray,
+        cabinColor: FloatArray,
+        boosting: Boolean
+    ) {
+        // Lower chassis
+        drawBox(x, 0.42f, z, 1.55f, 0.48f, 3.2f, bodyColor, rollDeg, yawDeg)
+        // Upper cabin / cockpit
+        drawBox(x, 0.86f, z + 0.1f, 1.22f, 0.42f, 1.65f, cabinColor, rollDeg, yawDeg)
+        // Rear spoiler
+        drawBox(x, 0.95f, z + 1.45f, 1.62f, 0.14f, 0.35f, bodyColor, rollDeg, yawDeg)
+
+        if (boosting) {
+            val flameColor = floatArrayOf(1.0f, 0.65f, 0.12f, 1.0f)
+            drawBox(x - 0.35f, 0.42f, z + 1.85f, 0.24f, 0.24f, 0.85f, flameColor, rollDeg, yawDeg)
+            drawBox(x + 0.35f, 0.42f, z + 1.85f, 0.24f, 0.24f, 0.85f, flameColor, rollDeg, yawDeg)
+        }
+    }
+
+    private fun drawBox(
+        x: Float,
+        y: Float,
+        z: Float,
+        scaleX: Float,
+        scaleY: Float,
+        scaleZ: Float,
+        color: FloatArray,
+        rollDeg: Float = 0f,
+        yawDeg: Float = 0f
+    ) {
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, x, y, z)
-        drawWithModelMatrix(sx, sy, sz, color)
-    }
+        if (yawDeg != 0f) {
+            Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
+        }
+        if (rollDeg != 0f) {
+            Matrix.rotateM(modelMatrix, 0, rollDeg, 0f, 0f, 1f)
+        }
+        Matrix.scaleM(modelMatrix, 0, scaleX, scaleY, scaleZ)
+        Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
 
-    private fun drawWithModelMatrix(sx: Float, sy: Float, sz: Float, color: FloatArray) {
-        val scaledModel = FloatArray(16)
-        Matrix.scaleM(scaledModel, 0, modelMatrix, 0, sx, sy, sz)
-        Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, scaledModel, 0)
-
-        GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
-        GLES20.glUniform4fv(colorHandle, 1, color, 0)
         GLES20.glEnableVertexAttribArray(positionHandle)
         GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 0, unitCubeBuffer)
+        GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+        GLES20.glUniform4fv(colorHandle, 1, color, 0)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 36)
         GLES20.glDisableVertexAttribArray(positionHandle)
     }
 
-    private fun drawQuad(x: Float, y: Float, z: Float, sx: Float, sz: Float, color: FloatArray) {
-        Matrix.setIdentityM(modelMatrix, 0)
-        Matrix.translateM(modelMatrix, 0, x, y, z)
-        Matrix.scaleM(modelMatrix, 0, sx, 1f, sz)
-        Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
-
-        GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
-        GLES20.glUniform4fv(colorHandle, 1, color, 0)
-        GLES20.glEnableVertexAttribArray(positionHandle)
-        GLES20.glVertexAttribPointer(positionHandle, 3, GLES20.GL_FLOAT, false, 0, unitQuadBuffer)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 6)
-        GLES20.glDisableVertexAttribArray(positionHandle)
-    }
-
-    private fun compileShader(type: Int, src: String): Int {
-        return GLES20.glCreateShader(type).also { shader ->
-            GLES20.glShaderSource(shader, src)
-            GLES20.glCompileShader(shader)
-        }
-    }
-
     private fun buildUnitCubeBuffer(): FloatBuffer {
-        val v = floatArrayOf(
-            // Front
-            -0.5f, -0.5f, 0.5f,  0.5f, -0.5f, 0.5f,  0.5f, 0.5f, 0.5f,
-            -0.5f, -0.5f, 0.5f,  0.5f, 0.5f, 0.5f, -0.5f, 0.5f, 0.5f,
-            // Back
-            -0.5f, -0.5f, -0.5f, -0.5f, 0.5f, -0.5f, 0.5f, 0.5f, -0.5f,
-            -0.5f, -0.5f, -0.5f,  0.5f, 0.5f, -0.5f, 0.5f, -0.5f, -0.5f,
-            // Left
-            -0.5f, -0.5f, -0.5f, -0.5f, -0.5f, 0.5f, -0.5f, 0.5f, 0.5f,
+        val vertices = floatArrayOf(
+            // Front (+Z)
+            -0.5f, -0.5f,  0.5f,   0.5f, -0.5f,  0.5f,   0.5f,  0.5f,  0.5f,
+            -0.5f, -0.5f,  0.5f,   0.5f,  0.5f,  0.5f,  -0.5f,  0.5f,  0.5f,
+            // Back (-Z)
+             0.5f, -0.5f, -0.5f,  -0.5f, -0.5f, -0.5f,  -0.5f,  0.5f, -0.5f,
+             0.5f, -0.5f, -0.5f,  -0.5f,  0.5f, -0.5f,   0.5f,  0.5f, -0.5f,
+            // Left (-X)
+            -0.5f, -0.5f, -0.5f,  -0.5f, -0.5f,  0.5f,  -0.5f,  0.5f,  0.5f,
+            -0.5f, -0.5f, -0.5f,  -0.5f,  0.5f,  0.5f,  -0.5f,  0.5f, -0.5f,
+            // Right (+X)
+             0.5f, -0.5f,  0.5f,   0.5f, -0.5f, -0.5f,   0.5f,  0.5f, -0.5f,
+             0.5f, -0.5f,  0.5f,   0.5f,  0.5f, -0.5f,   0.5f,  0.5f,  0.5f,
+            // Top (+Y)
+            -0.5f,  0.5f,  0.5f,   0.5f,  0.5f,  0.5f,   0.5f,  0.5f, -0.5f,
+            -0.5f,  0.5f,  0.5f,   0.5f,  0.5f, -0.5f,  -0.5f,  0.5f, -0.5f,
+            // Bottom (-Y)
+            -0.5f, -0.5f, -0.5f,   0.5f, -0.5f, -0.5f,   0.5f, -0.5f,  0.5f,
+            -0.5f, -0.5f, -0.5f,   0.5f, -0.5f,  0.5f,  -0.5f, -0.5f,  0.5f
+        )
+        return ByteBuffer.allocateDirect(vertices.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply {
+                put(vertices)
+                position(0)
+            }
+    }
+
+    private fun buildUnitQuadBuffer(): FloatBuffer {
+        val vertices = floatArrayOf(
+            -0.5f, 0f, -0.5f,
+             0.5f, 0f, -0.5f,
+             0.5f, 0f,  0.5f,
+            -0.5f, 0f, -0.5f,
+             0.5f, 0f,  0.5f,
+            -0.5f, 0f,  0.5f
+        )
+        return ByteBuffer.allocateDirect(vertices.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply {
+                put(vertices)
+                position(0)
+            }
+    }
+
+    private fun compileShader(type: Int, source: String): Int {
+        val shader = GLES20.glCreateShader(type)
+        GLES20.glShaderSource(shader, source)
+        GLES20.glCompileShader(shader)
+        return shader
+    }
+
+    companion object {
+        private const val VERTEX_SHADER_SRC = """
+            uniform mat4 uMvpMatrix;
+            attribute vec4 aPosition;
+            void main() {
+                gl_Position = uMvpMatrix * aPosition;
+            }
+        """
+
+        private const val FRAGMENT_SHADER_SRC = """
+            precision mediump float;
+            uniform vec4 uColor;
+            void main() {
+                gl_FragColor = uColor;
+            }
+        """
+    }
+}

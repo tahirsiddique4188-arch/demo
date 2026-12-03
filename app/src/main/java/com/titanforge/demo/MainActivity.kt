@@ -232,7 +232,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onSensorChanged(event: SensorEvent?) {
         if (event?.sensor?.type == Sensor.TYPE_ACCELEROMETER && steeringMode == SteeringMode.TILT) {
-            // Portrait tilt: tilting left gives positive X acceleration, tilting right gives negative X
             val rawX = event.values.firstOrNull() ?: 0f
             tiltNormalized = (-rawX / 4.2f).coerceIn(-1f, 1f)
             pushSteeringState()
@@ -257,9 +256,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     override fun onDestroy() {
-        sensorManager?.unregisterListener(this)
+        super.onDestroy()
         toneGenerator?.release()
         toneGenerator = null
-        super.onDestroy()
     }
 }
